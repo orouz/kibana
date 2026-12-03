@@ -38,6 +38,7 @@ import { CustomResolutionRuleType } from './domain/resolution/rules';
 import { registerEntityMaintainerTask } from './tasks/entity_maintainers';
 import type { RegisterEntityMaintainerConfig } from './tasks/entity_maintainers/types';
 import { getMaintainerStatus } from './domain/entity_maintainers';
+import { EntityStoreStoppingError } from './domain/errors';
 import { CRUDClient } from './domain/crud';
 import { EntityMetadataClient } from './domain/entity_metadata';
 import { RelationshipsClient } from './domain/relationships';
@@ -70,6 +71,7 @@ export class EntityStorePlugin implements Plugin<
   private readonly logger: Logger;
   private readonly isServerless: boolean;
   private readonly stop$ = new Subject<void>();
+  private readonly stopController = new AbortController();
   private readonly entityDefinitionRegistry: EntityDefinitionRegistry;
 
   constructor(initializerContext: PluginInitializerContext) {
@@ -108,7 +110,13 @@ export class EntityStorePlugin implements Plugin<
         })
     );
 
-    registerTasks(plugins.taskManager, this.logger, core, this.isServerless);
+    registerTasks(
+      plugins.taskManager,
+      this.logger,
+      core,
+      this.isServerless,
+      this.stopController.signal
+    );
     registerTriggers(plugins.workflowsExtensions);
     registerSteps(plugins.workflowsExtensions, core);
     this.logger.debug('Registering routes');
@@ -242,6 +250,7 @@ export class EntityStorePlugin implements Plugin<
 
   public stop() {
     this.logger.info('Stopping plugin');
+    this.stopController.abort(new EntityStoreStoppingError());
     this.stop$.next();
     this.stop$.complete();
   }

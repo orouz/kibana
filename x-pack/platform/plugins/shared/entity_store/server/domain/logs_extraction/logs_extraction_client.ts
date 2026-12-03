@@ -73,7 +73,11 @@ import {
   type NonPriorityLogExtractionTypeOverride,
 } from '../saved_objects';
 import { ENGINE_STATUS } from '../constants';
-import { EntityStoreNotRunningError, NonPriorityExtractionDisabledError } from '../errors';
+import {
+  EntityStoreNotRunningError,
+  isEntityStoreStopping,
+  NonPriorityExtractionDisabledError,
+} from '../errors';
 import type { LogExtractionInstallParams } from '../../routes/constants';
 
 /** Engine state with all cursor fields cleared. Used between sub-window iterations so a fresh
@@ -351,6 +355,9 @@ export class LogsExtractionClient {
           lastPersistedCheckpointISO ?? resumePointISO,
           this.getExtractionAttributes(type, isRemote)
         );
+      }
+      if (isEntityStoreStopping(opts?.signal)) {
+        return { success: false, isRemote, error };
       }
       return await this.handleError(error, type, isRemote);
     }

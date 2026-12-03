@@ -38,6 +38,21 @@ import { EngineDescriptorTypeName } from '../domain/saved_objects';
 import { entityStoreMetrics } from '../monitor/metrics';
 import { EntityStoreNotRunningError, NonPriorityExtractionDisabledError } from '../domain/errors';
 
+// The jsdom Jest environment has no `AbortSignal.any`.
+if (typeof AbortSignal.any !== 'function') {
+  AbortSignal.any = (signals) => {
+    const controller = new AbortController();
+    for (const signal of signals) {
+      if (signal.aborted) {
+        controller.abort(signal.reason);
+      } else {
+        signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
+      }
+    }
+    return controller.signal;
+  };
+}
+
 const createTaskInstance = (schedule?: ConcreteTaskInstance['schedule']): ConcreteTaskInstance =>
   ({
     id: 'entity_store:v2:extract_entity_task:host:default',
@@ -98,6 +113,7 @@ describe('registerExtractEntityTasks', () => {
       entityTypes,
       core: {} as types.EntityStoreCoreSetup,
       isServerless: false,
+      stopSignal: new AbortController().signal,
     });
     return registerTaskDefinitions.mock.calls.flatMap((call) => Object.keys(call[0]));
   };
@@ -158,6 +174,7 @@ describe('feature flag gates non-priority execution', () => {
         ]),
       } as unknown as types.EntityStoreCoreSetup,
       isServerless: false,
+      stopSignal: new AbortController().signal,
     });
 
     const definition = definitions[`entity_store:v2:${taskTypeSuffix}:user`];
@@ -252,6 +269,7 @@ describe('extract entity task metrics', () => {
         ]),
       } as unknown as types.EntityStoreCoreSetup,
       isServerless: false,
+      stopSignal: new AbortController().signal,
     });
 
     await definitions[`entity_store:v2:${taskTypeSuffix}:user`]
@@ -347,6 +365,7 @@ describe('non-priority task orphan cleanup', () => {
         ]),
       } as unknown as types.EntityStoreCoreSetup,
       isServerless: false,
+      stopSignal: new AbortController().signal,
     });
 
     const definition = definitions['entity_store:v2:extract_entity_non_priority_task:user'];
@@ -475,6 +494,7 @@ describe('bootstrapNonPriorityTask', () => {
         ]),
       } as unknown as types.EntityStoreCoreSetup,
       isServerless: false,
+      stopSignal: new AbortController().signal,
     });
 
     const definition = definitions['entity_store:v2:extract_entity_task:user'];
@@ -601,6 +621,7 @@ describe('registerExtractEntityTasks — execution context wrap', () => {
       entityTypes: [entityType],
       core,
       isServerless: false,
+      stopSignal: new AbortController().signal,
     });
 
     const runner = definitions[`${taskTypePrefix}:${entityType}`].createTaskRunner({

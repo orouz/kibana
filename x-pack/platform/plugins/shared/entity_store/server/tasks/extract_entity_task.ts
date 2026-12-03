@@ -37,7 +37,7 @@ import {
 } from '../domain/saved_objects';
 import { wrapTaskRun } from '../telemetry/traces';
 import { buildExtractionAttributes, entityStoreMetrics } from '../monitor/metrics';
-import { NonPriorityExtractionDisabledError } from '../domain/errors';
+import { isEntityStoreStopping, NonPriorityExtractionDisabledError } from '../domain/errors';
 import { shouldDeleteOrphanedEntityStoreTask } from './should_delete_orphaned_task';
 import { getMergedConfig } from '../domain/config';
 import { buildEaExecutionContext, EA_EXECUTION_CONTEXT_NAMES } from './execution_context';
@@ -298,6 +298,10 @@ async function runTask({
       logger.debug(
         `Non-priority extraction skipped for ${entityType}: ${extractionResult.error.message}`
       );
+    } else if (isEntityStoreStopping(signal)) {
+      logger.debug(
+        `Extraction interrupted by plugin stop for ${entityType}: ${extractionResult.error.message}`
+      );
     } else {
       logger.error(
         `Logs extraction failed for ${entityType}: ${extractionResult.error.message}, took ${extractionDuration}ms`
@@ -329,8 +333,12 @@ async function runTask({
       ...schedule,
     };
   } catch (e) {
-    logger.error(`Error running extract entity task, received ${e.message}`);
+    if (isEntityStoreStopping(signal)) {
+      logger.debug(`Extract entity task interrupted by plugin stop, received ${e.message}`);
+      return { state: currentState };
+    }
 
+    logger.error(`Error running extract entity task, received ${e.message}`);
     entityStoreMetrics.extractionTaskError.add(1, {
       ...metricAttributes(),
       error_type: e.name ?? 'UnknownError',
@@ -359,17 +367,19 @@ export function registerExtractEntityTasks({
   entityTypes,
   core,
   isServerless,
+  stopSignal,
 }: {
   core: types.EntityStoreCoreSetup;
   taskManager: TaskManagerSetupContract;
   logger: Logger;
   entityTypes: EntityType[];
   isServerless: boolean;
+  stopSignal: AbortSignal;
 }): void {
   try {
     entityTypes.forEach((type) => {
       // Single and priority share this task, so registering it as 'single' covers both.
-      registerOne({ taskManager, logger, core, isServerless, type });
+      registerOne({ taskManager, logger, core, isServerless, stopSignal, type });
 
       // Unconditional: setup runs before the flag is readable, and the flag gates execution.
       if (hasPriorityExtractionGate(type)) {
@@ -378,6 +388,7 @@ export function registerExtractEntityTasks({
           logger,
           core,
           isServerless,
+          stopSignal,
           type,
           extractionMode: EXTRACTION_MODE.nonPriority,
         });
@@ -394,6 +405,7 @@ function registerOne({
   logger,
   core,
   isServerless,
+  stopSignal,
   type,
   extractionMode = EXTRACTION_MODE.single,
 }: {
@@ -401,6 +413,7 @@ function registerOne({
   taskManager: TaskManagerSetupContract;
   logger: Logger;
   isServerless: boolean;
+  stopSignal: AbortSignal;
   type: EntityType;
   extractionMode?: ExtractionMode;
 }): void {
@@ -438,7 +451,7 @@ function registerOne({
                 run: () =>
                   runTask({
                     taskInstance,
-                    signal,
+                    signal: AbortSignal.any([signal, stopSignal]),
                     executionUuid,
                     setCustomTaskRunEventFields,
                     logger: logger.get(taskInstance.id),

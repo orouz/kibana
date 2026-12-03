@@ -21,7 +21,8 @@ export function registerTasks(
   taskManager: TaskManagerSetupContract,
   logger: Logger,
   core: EntityStoreCoreSetup,
-  isServerless: boolean
+  isServerless: boolean,
+  stopSignal: AbortSignal
 ) {
   // ALL_ENTITY_TYPES includes 'generic' unconditionally. Generic entities are consumed by:
   //   - Graph (event and entity flyout visualizations, Preview since 9.4, no feature flag)
@@ -34,6 +35,7 @@ export function registerTasks(
     entityTypes: ALL_ENTITY_TYPES,
     core,
     isServerless,
+    stopSignal,
   });
   registerHistorySnapshotTask({ taskManager, logger, core });
   registerResilienceTask({ taskManager, logger, core });
