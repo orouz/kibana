@@ -82,6 +82,7 @@ import {
   type EntityStoreGlobalStateOverrides,
 } from '../saved_objects';
 import { ENGINE_STATUS } from '../constants';
+import { EntityStoreStoppingError } from '../errors';
 import type { EntityType } from '../../../common/domain/definitions/entity_schema';
 import { entityStoreMetrics } from '../../monitor/metrics';
 
@@ -916,6 +917,30 @@ describe('LogsExtractionClient', () => {
       expect(mockEngineDescriptorClient.update).toHaveBeenCalledWith('user', {
         error: { message: testError.message, action: 'extractLogs' },
       });
+    });
+
+    it('should not save an engine error when the plugin is stopping', async () => {
+      const mockDataView = { getIndexPattern: jest.fn().mockReturnValue('logs-*') };
+      mockEngineDescriptorClient.findOrThrow.mockResolvedValue(
+        createMockEngineDescriptor('user') as Awaited<
+          ReturnType<EngineDescriptorClient['findOrThrow']>
+        >
+      );
+      mockDataViewsService.get.mockResolvedValue(mockDataView as any);
+      const stopController = new AbortController();
+      const testError = new Error('Request aborted');
+      mockExecuteEsqlQuery.mockImplementation(async () => {
+        stopController.abort(new EntityStoreStoppingError());
+        throw testError;
+      });
+
+      const result = await client.extractLogs('user', { signal: stopController.signal });
+
+      expect(!result.success && result.error).toBe(testError);
+      expect(mockEngineDescriptorClient.update).not.toHaveBeenCalledWith(
+        'user',
+        expect.objectContaining({ error: expect.anything() })
+      );
     });
 
     it('should handle errors from ingestEntities', async () => {

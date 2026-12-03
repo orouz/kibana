@@ -36,7 +36,12 @@ import { ALL_ENTITY_TYPES, EXTRACTION_MODE } from '../../common/domain/definitio
 import { ENGINE_STATUS } from '../domain/constants';
 import { EngineDescriptorTypeName } from '../domain/saved_objects';
 import { entityStoreMetrics } from '../monitor/metrics';
-import { EntityStoreNotRunningError, NonPriorityExtractionDisabledError } from '../domain/errors';
+import {
+  EntityStoreNotRunningError,
+  EntityStoreStoppingError,
+  isEntityStoreStopping,
+  NonPriorityExtractionDisabledError,
+} from '../domain/errors';
 
 // The jsdom Jest environment has no `AbortSignal.any`.
 if (typeof AbortSignal.any !== 'function') {
@@ -671,5 +676,124 @@ describe('registerExtractEntityTasks — execution context wrap', () => {
       },
       expect.any(Function)
     );
+  });
+});
+
+describe('extract task when the plugin stops', () => {
+  const mockCreateClient = createLogsExtractionClient as jest.MockedFunction<
+    typeof createLogsExtractionClient
+  >;
+  const logger = loggerMock.create();
+  const neverAborted = () => new AbortController().signal;
+
+  const aborted = (reason?: Error) => {
+    const controller = new AbortController();
+    controller.abort(reason);
+    return controller.signal;
+  };
+
+  const run = async ({ stopSignal = neverAborted(), signal = neverAborted() } = {}) => {
+    const definitions: Record<string, { createTaskRunner: Function }> = {};
+    registerExtractEntityTasks({
+      taskManager: {
+        registerTaskDefinitions: (defs: Record<string, { createTaskRunner: Function }>) =>
+          Object.assign(definitions, defs),
+      } as unknown as TaskManagerSetupContract,
+      logger,
+      entityTypes: ['user'],
+      core: {
+        getStartServices: jest.fn().mockResolvedValue([
+          {
+            featureFlags: {},
+            executionContext: {
+              withContext: jest.fn().mockImplementation((_ctx: unknown, fn: () => unknown) => fn()),
+            },
+          },
+        ]),
+      } as unknown as types.EntityStoreCoreSetup,
+      isServerless: false,
+      stopSignal,
+    });
+
+    return definitions['entity_store:v2:extract_entity_task:user']
+      .createTaskRunner({
+        taskInstance: { id: 'task-id', state: { namespace: 'default' } },
+        fakeRequest: {},
+        signal,
+      })
+      .run();
+  };
+
+  let taskError: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (isDualProcessEnabled as jest.Mock).mockResolvedValue(false);
+    taskError = jest.spyOn(entityStoreMetrics.extractionTaskError, 'add').mockImplementation();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('does not log an error or count a task error when a run throws during the stop', async () => {
+    mockCreateClient.mockRejectedValue(new Error('authenticationStart is not registered!'));
+
+    const result = await run({ stopSignal: aborted(new EntityStoreStoppingError()) });
+
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(taskError).not.toHaveBeenCalled();
+    expect(result).toEqual({ state: { namespace: 'default' } });
+  });
+
+  it('logs an error and counts a task error when a run throws and the plugin is not stopping', async () => {
+    mockCreateClient.mockRejectedValue(new Error('authenticationStart is not registered!'));
+
+    await run();
+
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('authenticationStart is not registered!')
+    );
+    expect(taskError).toHaveBeenCalledTimes(1);
+  });
+
+  it('still logs an error when Task Manager cancels the run', async () => {
+    mockCreateClient.mockRejectedValue(new Error('Request aborted'));
+
+    await run({ signal: aborted() });
+
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Request aborted'));
+    expect(taskError).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not log an error when extraction fails during the stop', async () => {
+    const extractLogs = jest
+      .fn()
+      .mockResolvedValue({ success: false, isRemote: false, error: new Error('Request aborted') });
+    mockCreateClient.mockResolvedValue({
+      logsExtractionClient: { extractLogs, getMergedConfigForType: jest.fn() },
+    } as unknown as Awaited<ReturnType<typeof createLogsExtractionClient>>);
+
+    await run({ stopSignal: aborted(new EntityStoreStoppingError()) });
+
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(taskError).not.toHaveBeenCalled();
+  });
+
+  it('aborts the signal that extraction gets when the plugin stops mid-run', async () => {
+    const stopController = new AbortController();
+    const extractLogs = jest.fn().mockImplementation(async (_type, { signal }) => {
+      stopController.abort(new EntityStoreStoppingError());
+      return { success: true, isRemote: false, count: 0, signal };
+    });
+    mockCreateClient.mockResolvedValue({
+      logsExtractionClient: { extractLogs, getMergedConfigForType: jest.fn() },
+    } as unknown as Awaited<ReturnType<typeof createLogsExtractionClient>>);
+
+    await run({ stopSignal: stopController.signal });
+
+    const extractionSignal: AbortSignal = extractLogs.mock.calls[0][1].signal;
+    expect(extractionSignal.aborted).toBe(true);
+    expect(isEntityStoreStopping(extractionSignal)).toBe(true);
   });
 });
